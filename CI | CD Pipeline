@@ -1,0 +1,166 @@
+pipeline {
+
+    agent any
+
+    tools {
+        jdk 'JDK25'
+        maven 'Maven3'
+    }
+
+    environment {
+        IMAGE_NAME = "sreerx/maven-web-app"
+        IMAGE_TAG  = "${BUILD_NUMBER}"
+    }
+
+    stages {
+
+        stage('Clean Workspace') {
+            steps {
+                cleanWs()
+            }
+        }
+
+        stage('Clone GitHub Repository') {
+            steps {
+                git branch: 'main',
+                    url: 'https://github.com/Sreerux/my-project-1.git'
+            }
+        }
+
+        stage('Verify Source Code') {
+            steps {
+                sh '''
+                    pwd
+                    ls -la
+                '''
+            }
+        }
+
+        stage('Maven Build') {
+            steps {
+                sh 'mvn clean package'
+            }
+        }
+
+        stage('Verify WAR File') {
+            steps {
+                sh 'ls -l target'
+            }
+        }
+
+        stage('Archive WAR') {
+            steps {
+                archiveArtifacts artifacts: 'target/*.war', fingerprint: true
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                sh """
+                    docker build -t ${IMAGE_NAME}:${IMAGE_TAG} .
+                    docker tag ${IMAGE_NAME}:${IMAGE_TAG} ${IMAGE_NAME}:latest
+                """
+            }
+        }
+
+        stage('Docker Login') {
+            steps {
+                withCredentials([
+                    usernamePassword(
+                        credentialsId: 'dockerhub',
+                        usernameVariable: 'DOCKER_USER',
+                        passwordVariable: 'DOCKER_PASS'
+                    )
+                ]) {
+                    sh '''
+                        echo "$DOCKER_PASS" | docker login -u "$DOCKER_USER" --password-stdin
+                    '''
+                }
+            }
+        }
+
+        stage('Push Docker Image') {
+            steps {
+                sh """
+                    docker push ${IMAGE_NAME}:${IMAGE_TAG}
+                    docker push ${IMAGE_NAME}:latest
+                """
+            }
+        }
+
+        stage('Deploy to Kubernetes') {
+            steps {
+                withCredentials([
+                    [$class: 'AmazonWebServicesCredentialsBinding',
+                    credentialsId: 'aws-creds']
+                ]) {
+                    sh '''
+                        export KUBECONFIG=/var/lib/jenkins/.kube/config
+
+                        echo "===================================="
+                        echo "AWS Identity"
+                        echo "===================================="
+                        aws sts get-caller-identity
+
+                        echo "===================================="
+                        echo "Kubernetes Nodes"
+                        echo "===================================="
+                        kubectl get nodes
+
+                        echo "===================================="
+                        echo "Deploying Application"
+                        echo "===================================="
+                        kubectl apply -f k8s-deploy.yml
+
+                        echo "===================================="
+                        echo "Waiting for Rollout"
+                        echo "===================================="
+                        kubectl rollout status deployment/mavenwebappdeployment
+
+                        echo "===================================="
+                        echo "Deployment Status"
+                        echo "===================================="
+                        kubectl get deployments
+
+                        echo "===================================="
+                        echo "Pods"
+                        echo "===================================="
+                        kubectl get pods -o wide
+
+                        echo "===================================="
+                        echo "Services"
+                        echo "===================================="
+                        kubectl get svc
+
+                        echo "===================================="
+                        echo "Application URLs"
+                        echo "===================================="
+                        kubectl get svc -o wide
+                    '''
+                }
+            }
+        }
+    }
+
+    post {
+
+        success {
+            echo '======================================='
+            echo 'CI/CD Pipeline Completed Successfully!'
+            echo 'Docker Image Built & Pushed Successfully.'
+            echo 'Application Deployed to Amazon EKS.'
+            echo '======================================='
+        }
+
+        failure {
+            echo '======================================='
+            echo 'Pipeline Failed!'
+            echo 'Please check the Jenkins Console Output.'
+            echo '======================================='
+        }
+
+        always {
+            cleanWs()
+        }
+    }
+}
